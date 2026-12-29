@@ -177,7 +177,8 @@ namespace QuantConnect.Lean.Engine.DataFeeds
 
             enumerator = AddScheduleWrapper(request, enumerator, null);
 
-            return SubscriptionUtils.CreateAndScheduleWorker(request, enumerator, _factorFileProvider, true, _algorithm.Settings.DailyPreciseEndTime);
+            return SubscriptionUtils.CreateAndScheduleWorker(request, enumerator, _factorFileProvider, true,
+                _algorithm.Settings.DailyPreciseEndTime, checkPublicationTime: request.IsCustomData && !request.IsUniverseSubscription);
         }
 
         /// <summary>

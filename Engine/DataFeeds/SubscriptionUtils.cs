@@ -17,6 +17,7 @@
 using System;
 using System.Collections.Generic;
 using QuantConnect.Data;
+using QuantConnect.Data.Market;
 using QuantConnect.Data.Auxiliary;
 using QuantConnect.Data.UniverseSelection;
 using QuantConnect.Interfaces;
@@ -76,6 +77,12 @@ namespace QuantConnect.Lean.Engine.DataFeeds
             bool enablePriceScale,
             bool dailyStrictEndTimeEnabled)
         {
+            return CreateAndScheduleWorker(request, enumerator, factorFileProvider, enablePriceScale, dailyStrictEndTimeEnabled, false);
+        }
+
+        internal static Subscription CreateAndScheduleWorker(SubscriptionRequest request, IEnumerator<BaseData> enumerator,
+            IFactorFileProvider factorFileProvider, bool enablePriceScale, bool dailyStrictEndTimeEnabled, bool checkPublicationTime)
+        {
             if(enumerator == null)
             {
                 return GetEndedSubscription(request);
@@ -118,16 +125,49 @@ namespace QuantConnect.Lean.Engine.DataFeeds
                     request.Configuration.PriceScaleFactor = factorFile.GetPriceScale(lastTradableDate, requestMode, config.ContractDepthOffset, config.DataMappingMode);
                 }
 
-                return SubscriptionData.Create(dailyStrictEndTimeEnabled,
+                var result = SubscriptionData.Create(dailyStrictEndTimeEnabled,
                     config,
                     exchangeHours,
                     subscription.OffsetProvider,
                     data,
                     requestMode,
                     enablePriceScale ? request.Configuration.PriceScaleFactor : null);
+
+                // Check the actual emit time after fill forward and resolution of repeated local hours.
+                if (checkPublicationTime && result.EmitTimeUtc > request.EndTimeUtc
+                    && IsAfterCustomDataCutoff(data, config, result.EmitTimeUtc, request.EndTimeUtc.AddTicks(1)))
+                {
+                    return null;
+                }
+
+                return result;
             });
 
             return subscription;
+        }
+
+        internal static bool IsAfterCustomDataCutoff(BaseData data, SubscriptionDataConfig config, DateTime emitTimeUtc, DateTime barEndUtc)
+        {
+            return emitTimeUtc > barEndUtc || emitTimeUtc == barEndUtc && !IsCustomDataBar(data, config);
+        }
+
+        /// <summary>
+        /// Identifies bars allowed to close at the midnight immediately following the last backtest day.
+        /// Some custom readers return daily bars even at the default minute subscription resolution.
+        /// </summary>
+        internal static bool IsCustomDataBar(BaseData data, SubscriptionDataConfig config)
+        {
+            var start = data.Time.ConvertTo(config.ExchangeTimeZone, config.DataTimeZone);
+            var end = data.EndTime.ConvertTo(config.ExchangeTimeZone, config.DataTimeZone);
+            var period = end - start;
+            if (data is IBaseDataBar || period == Time.OneDay || period == config.Increment)
+            {
+                return true;
+            }
+
+            // A clock change can make a complete bar longer or shorter in local time.
+            var elapsed = data.EndTime.ConvertToUtc(config.ExchangeTimeZone) - data.Time.ConvertToUtc(config.ExchangeTimeZone);
+            return elapsed == Time.OneDay || (config.Increment > TimeSpan.Zero && elapsed == config.Increment);
         }
 
         /// <summary>

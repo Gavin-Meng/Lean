@@ -16,6 +16,7 @@
 
 using System;
 using System.Linq;
+using NodaTime;
 using QuantConnect.Util;
 using QuantConnect.Data;
 using System.Collections;
@@ -63,6 +64,9 @@ namespace QuantConnect.Lean.Engine.DataFeeds
         //Start finish times of the backtest:
         private DateTime _periodStart;
         private readonly DateTime _periodFinish;
+        private readonly DateTime? _customBarEnd;
+        private readonly DateTime _customBarEndUtc;
+        private readonly TimeZoneOffsetProvider _repeatedHourOffsets;
 
         private readonly IMapFileProvider _mapFileProvider;
         private readonly IFactorFileProvider _factorFileProvider;
@@ -153,6 +157,17 @@ namespace QuantConnect.Lean.Engine.DataFeeds
             //Save Start and End Dates:
             _periodStart = dataRequest.StartTimeLocal;
             _periodFinish = dataRequest.EndTimeLocal;
+            if (config.IsCustomData && dataRequest is SubscriptionRequest { IsUniverseSubscription: false } && dataRequest.EndTimeUtc < DateTime.MaxValue)
+            {
+                // SetEndDate is one tick before midnight. Add the tick in UTC before converting across clock changes.
+                _customBarEndUtc = dataRequest.EndTimeUtc.AddTicks(1);
+                _customBarEnd = _customBarEndUtc.ConvertFromUtc(config.ExchangeTimeZone);
+                // Only a repeated hour needs offset history. Fill-forward bars advance it downstream instead.
+                if (!config.FillDataForward && config.ExchangeTimeZone.MapLocal(LocalDateTime.FromDateTime(_periodFinish)).Count == 2)
+                {
+                    _repeatedHourOffsets = new TimeZoneOffsetProvider(config.ExchangeTimeZone, dataRequest.StartTimeUtc, dataRequest.EndTimeUtc);
+                }
+            }
             _mapFileProvider = mapFileProvider;
             _factorFileProvider = factorFileProvider;
             _dataCacheProvider = dataCacheProvider;
@@ -316,6 +331,13 @@ namespace QuantConnect.Lean.Engine.DataFeeds
                         continue;
                     }
 
+                    // A custom point may describe an earlier period but be published after the backtest.
+                    // Skip it before advancing the date keeper, since a later row may be published in time.
+                    if (_customBarEnd.HasValue && instance.Time <= _periodFinish && IsPastCustomDataEnd(instance))
+                    {
+                        continue;
+                    }
+
                     // We rely on symbol change to detect a mapping or symbol change, instead of using SubscriptionDataConfig.NewSymbol
                     // because only one of the configs with the same symbol will trigger a symbol change event.
                     var previousMappedSymbol = _config.MappedSymbol;
@@ -421,6 +443,20 @@ namespace QuantConnect.Lean.Engine.DataFeeds
         {
             OnNewTradableDate(new NewTradableDateEventArgs(date, _previous, _config.Symbol, _lastRawPrice));
             UpdateDataEnumerator(false);
+        }
+
+        private bool IsPastCustomDataEnd(BaseData data)
+        {
+            if (data.EndTime > _periodFinish)
+            {
+                // A reader adding a period to Time can name a skipped local time during spring forward.
+                var closesAtBoundary = data.EndTime == _customBarEnd
+                    || data.EndTime < _customBarEnd && data.EndTime.ConvertToUtc(_config.ExchangeTimeZone) == _customBarEndUtc;
+                return !closesAtBoundary || !SubscriptionUtils.IsCustomDataBar(data, _config);
+            }
+
+            return _repeatedHourOffsets != null && SubscriptionUtils.IsAfterCustomDataCutoff(
+                data, _config, _repeatedHourOffsets.ConvertToUtc(data.EndTime), _customBarEndUtc);
         }
 
         /// <summary>

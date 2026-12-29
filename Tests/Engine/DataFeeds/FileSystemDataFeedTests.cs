@@ -17,9 +17,14 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
+using NodaTime;
 using NUnit.Framework;
+using QuantConnect.Data;
 using QuantConnect.Data.Market;
 using QuantConnect.Data.UniverseSelection;
 using QuantConnect.Lean.Engine.DataFeeds;
@@ -458,6 +463,196 @@ namespace QuantConnect.Tests.Engine.DataFeeds
             // daily equity quotes aren't a valid configuration
             Assert.AreEqual(warmupResolution != Resolution.Daily, warmupQuoteBars > 0);
             Assert.IsTrue(gotTicks);
+        }
+
+        private static readonly decimal[] ExpectedPublications = { 1m, 2m, 4m };
+
+        [Test]
+        public void DelayedPublicationCustomDataRespectsEndDate([Values] bool fillForward, [Values] bool utc)
+        {
+            // The third row is published too late, but the following row is still due before the cutoff.
+            var data = string.Join(Environment.NewLine,
+                "20231201 00:00,20240111 08:30,1",
+                "20240101 00:00,20240213 08:30,2",
+                "20240201 00:00,20240312 08:30,3",
+                "20240215 00:00,20240305 08:30,4",
+                "20240301 00:00,20240410 08:30,5",
+                "20240305 16:00,20240306 00:00,6");
+
+            var zone = utc ? TimeZones.Utc : TimeZones.NewYork;
+            var points = ReadCustomData(data, zone, fillForward);
+            Assert.AreEqual(fillForward, points.Any(p => p.Data.IsFillForward));
+            var published = points.Where(p => !p.Data.IsFillForward).ToList();
+            CollectionAssert.AreEqual(ExpectedPublications, published.Select(p => p.Data.Value));
+            CollectionAssert.AreEqual(new[]
+            {
+                new DateTime(2024, 1, 11, 8, 30, 0),
+                new DateTime(2024, 2, 13, 8, 30, 0),
+                new DateTime(2024, 3, 5, 8, 30, 0)
+            }.Select(time => time.ConvertTo(TimeZones.NewYork, zone)), published.Select(p => p.Time));
+            // A completed fill-forward bar may close exactly at midnight, but never later.
+            Assert.LessOrEqual(points.Max(p => p.Time), new DateTime(2024, 3, 6));
+        }
+
+        [TestCase(Resolution.Daily)]
+        [TestCase(Resolution.Minute)]
+        public void NormalDailyCustomDataKeepsFinalBarClosingAtMidnight(Resolution resolution)
+        {
+            var data = string.Join(Environment.NewLine,
+                "20240305 00:00,20240306 00:00,1",
+                "20240306 00:00,20240307 00:00,2");
+
+            var points = ReadCustomData(data, TimeZones.NewYork, false, resolution);
+            Assert.AreEqual(new DateTime(2024, 3, 6), points.Single().Time);
+            Assert.AreEqual(1m, points.Single().Data.Value);
+        }
+
+        [Test]
+        public void DelayedPublicationCustomDataRespectsEndDateAcrossClockChange()
+        {
+            // 02:00 New York follows the repeated hour. It is already 01:00 on Nov 3 in Denver.
+            var data = string.Join(Environment.NewLine,
+                "20241102 09:00,20241102 10:00,1",
+                "20241103 01:00,20241103 02:00,2");
+
+            var points = ReadCustomData(data, TimeZones.Denver, false, Resolution.Hour, new DateTime(2024, 11, 2));
+            Assert.AreEqual(1, points.Count);
+            Assert.AreEqual(1m, points[0].Data.Value);
+        }
+
+        [Test]
+        public void DelayedPublicationCustomDataDuringRepeatedHourUsesEmitTime()
+        {
+            // The first row is in standard time. The sparse feed emits the second at 06:30 UTC.
+            var data = string.Join(Environment.NewLine,
+                "20240105 09:00,20240105 10:00,1",
+                "20241001 00:00,20241103 01:30,2");
+
+            var points = ReadCustomData(data, TimeZones.Denver, false, Resolution.Hour, new DateTime(2024, 11, 2),
+                new DateTime(2024, 1, 2));
+            CollectionAssert.AreEqual(new[] { new DateTime(2024, 1, 5, 8, 0, 0) }, points.Select(p => p.Time));
+        }
+
+        [TestCase("20240310 03:00")]
+        [TestCase("20240310 02:00")]
+        public void NormalDailyCustomDataKeepsHourBarAcrossSpringForward(string endTime)
+        {
+            // Custom readers can use the next clock time or add one hour to the start.
+            var data = string.Join(Environment.NewLine,
+                "20240309 23:00,20240310 00:00,1",
+                $"20240310 01:00,{endTime},2");
+
+            var points = ReadCustomData(data, TimeZones.Phoenix, false, Resolution.Hour, new DateTime(2024, 3, 9));
+            CollectionAssert.AreEqual(new[] { 1m, 2m }, points.Select(p => p.Data.Value));
+            Assert.LessOrEqual(points.Last().Time, new DateTime(2024, 3, 10));
+        }
+
+        [Test]
+        public void DelayedPublicationCustomDataUsesFilledOffsetDuringRepeatedHour()
+        {
+            var data = string.Join(Environment.NewLine,
+                "20240105 09:00,20240105 10:00,1",
+                "20241001 00:00,20241103 01:30,2");
+
+            var points = ReadCustomData(data, TimeZones.Denver, true, Resolution.Hour, new DateTime(2024, 11, 2),
+                new DateTime(2024, 1, 2));
+            CollectionAssert.AreEqual(new[] { 1m, 2m }, points.Where(p => !p.Data.IsFillForward).Select(p => p.Data.Value));
+            Assert.LessOrEqual(points.Max(p => p.Time), new DateTime(2024, 11, 3));
+        }
+
+        [Test]
+        public void DelayedPublicationCustomDataDoesNotHideLaterRowsDuringRepeatedHour()
+        {
+            var data = string.Join(Environment.NewLine,
+                "20240105 09:00,20240105 10:00,1",
+                "20241001 00:00,20241103 01:30,2",
+                "20241102 18:00,20241102 19:00,3");
+
+            var points = ReadCustomData(data, TimeZones.Denver, false, Resolution.Hour, new DateTime(2024, 11, 2),
+                new DateTime(2024, 1, 2));
+            CollectionAssert.AreEqual(new[] { 1m, 3m }, points.Select(p => p.Data.Value));
+        }
+
+        [Test]
+        public void NormalDailyCustomDataKeepsHourBarAtFirstOccurrenceOfOneAm()
+        {
+            // With the daylight offset the first New York 01:00 closes at midnight in Chicago.
+            var data = string.Join(Environment.NewLine,
+                "20241102 09:00,20241102 10:00,1",
+                "20241103 00:00,20241103 01:00,2");
+
+            var points = ReadCustomData(data, TimeZones.Chicago, false, Resolution.Hour, new DateTime(2024, 11, 2));
+            Assert.AreEqual(2, points.Count);
+            Assert.AreEqual(new DateTime(2024, 11, 3), points.Last().Time);
+        }
+
+        private static List<(DateTime Time, BaseData Data)> ReadCustomData(string csv, DateTimeZone algorithmTimeZone,
+            bool fillForward, Resolution resolution = Resolution.Daily, DateTime? endDate = null, DateTime? startDate = null)
+        {
+            var feed = new FileSystemDataFeed();
+            var algorithm = new AlgorithmStub(feed);
+            algorithm.Transactions.SetOrderProcessor(new FakeOrderProcessor());
+            algorithm.SetTimeZone(algorithmTimeZone);
+            var end = endDate ?? new DateTime(2024, 3, 5);
+            algorithm.SetStartDate(startDate ?? end.AddMonths(-2));
+            algorithm.SetEndDate(end);
+
+            using var provider = new PublicationDataProvider(csv);
+            using var synchronizer = new Synchronizer();
+            synchronizer.Initialize(algorithm, algorithm.DataManager, new());
+            feed.Initialize(algorithm, new BacktestNodePacket(), new BacktestingResultHandler(), TestGlobals.MapFileProvider,
+                TestGlobals.FactorFileProvider, provider, algorithm.DataManager, synchronizer, new DataPermissionManager().DataChannelProvider);
+            try
+            {
+                var symbol = algorithm.AddData<PublicationData>("CPI", resolution, fillForward: fillForward).Symbol;
+                algorithm.PostInitialize();
+                var points = new List<(DateTime, BaseData)>();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                foreach (var slice in synchronizer.StreamData(timeout.Token))
+                {
+                    if (!slice.IsTimePulse && slice.Slice.TryGetValue(symbol, out var point))
+                    {
+                        points.Add((slice.Slice.Time, point));
+                    }
+                }
+                Assert.IsFalse(timeout.IsCancellationRequested);
+                return points;
+            }
+            finally
+            {
+                feed.Exit();
+                algorithm.DataManager.RemoveAllSubscriptions();
+            }
+        }
+
+        private sealed class PublicationDataProvider(string csv) : DefaultDataProvider
+        {
+            public override Stream Fetch(string key)
+            {
+                return key == "publication.csv" ? new MemoryStream(Encoding.UTF8.GetBytes(csv)) : base.Fetch(key);
+            }
+        }
+
+        private sealed class PublicationData : BaseData
+        {
+            public override DateTime EndTime { get; set; }
+
+            public override SubscriptionDataSource GetSource(SubscriptionDataConfig config, DateTime date, bool isLiveMode)
+            {
+                return new SubscriptionDataSource("publication.csv", SubscriptionTransportMedium.LocalFile);
+            }
+
+            public override BaseData Reader(SubscriptionDataConfig config, string line, DateTime date, bool isLiveMode)
+            {
+                var fields = line.Split(',');
+                return new PublicationData
+                {
+                    Symbol = config.Symbol,
+                    Time = DateTime.ParseExact(fields[0], "yyyyMMdd HH:mm", CultureInfo.InvariantCulture),
+                    EndTime = DateTime.ParseExact(fields[1], "yyyyMMdd HH:mm", CultureInfo.InvariantCulture),
+                    Value = decimal.Parse(fields[2], CultureInfo.InvariantCulture)
+                };
+            }
         }
     }
 }
