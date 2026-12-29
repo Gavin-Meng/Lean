@@ -24,7 +24,7 @@ namespace QuantConnect.Report.ReportElements
     /// </summary>
     public class ParametersReportElement : ReportElement
     {
-        private IReadOnlyDictionary<string, string> _parameters;
+        private readonly IReadOnlyDictionary<string, string> _parameters;
         private readonly string _template;
 
         /// <summary>
@@ -40,20 +40,7 @@ namespace QuantConnect.Report.ReportElements
             Name = name;
             Key = key;
             _template = template;
-
-            if (liveConfiguration != null)
-            {
-                _parameters = liveConfiguration.Parameters;
-            }
-            else if (backtestConfiguration != null)
-            {
-                _parameters = backtestConfiguration.Parameters;
-            }
-            else
-            {
-                // This case only happens for the unit tests, then we just create an empty dictionary
-                _parameters = new Dictionary<string, string>();
-            }
+            _parameters = (liveConfiguration ?? backtestConfiguration)?.Parameters ?? new Dictionary<string, string>();
         }
 
         /// <summary>

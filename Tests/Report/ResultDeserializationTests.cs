@@ -660,6 +660,19 @@ namespace QuantConnect.Tests.Report
             }
         }
 
+        [TestCase("{}")]
+        [TestCase("{\"parameters\":null}")]
+        public void HidesParametersPageWhenParametersAreMissingOrNull(string json)
+        {
+            var configuration = JsonConvert.DeserializeObject<AlgorithmConfiguration>(json);
+            const string template = "{{$KEY0}}: {{$VALUE0}}";
+            var table = new ParametersReportElement("parameters", "{{$PARAMETERS}}", configuration, null, template);
+            var style = new ParametersReportElement("parameters page", "{{$CSS-PARAMETERS-PAGE-STYLE}}", configuration, null, template);
+
+            Assert.AreEqual(string.Empty, table.Render());
+            Assert.AreEqual("display: none;", style.Render());
+        }
+
         [TestCaseSource(nameof(CreatesReportParametersTableCorrectlyTestCases))]
         public void CreatesReportParametersTableCorrectly(string parametersTemplate, Dictionary<string, string> parameters, string expectedParametersTable)
         {
