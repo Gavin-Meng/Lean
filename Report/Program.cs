@@ -32,7 +32,7 @@ namespace QuantConnect.Report
     /// </summary>
     class Program
     {
-        static void Main(string[] args)
+        internal static void Main(string[] args)
         {
             // Parse report arguments and merge with config to use in report creator:
             if (args.Length > 0)
@@ -123,7 +123,40 @@ namespace QuantConnect.Report
 
             report.Compile(out html, out _);
 
-            //Write it to target destination.
+            WriteReport(html, destination, reportFormat);
+
+            Log.Trace("QuantConnect.Report.Main(): Completed.");
+
+            if (!Console.IsInputRedirected && !Config.GetBool("close-automatically"))
+            {
+                Console.ReadKey();
+            }
+        }
+
+        internal static string GetPdfDestination(string destination)
+        {
+            // Append to PDF names (including on case-insensitive file systems) and extensionless dotfiles.
+            return destination.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ||
+                Path.GetFileNameWithoutExtension(destination).Length == 0
+                ? destination + ".pdf"
+                : Path.ChangeExtension(destination, ".pdf");
+        }
+
+        private static FileStream CreateTemporaryHtmlInputIfNeeded(string destination)
+        {
+            var extension = Path.GetExtension(destination);
+            if (extension.Equals(".html", StringComparison.OrdinalIgnoreCase) || extension.Equals(".htm", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            // wkhtmltopdf uses the suffix to identify HTML. Keep relative URLs based in the report directory.
+            var path = Path.Combine(Path.GetDirectoryName(destination), Path.GetRandomFileName() + ".html");
+            return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 4096, FileOptions.DeleteOnClose);
+        }
+
+        internal static void WriteReport(string html, string destination, string reportFormat)
+        {
             if (!string.IsNullOrEmpty(destination))
             {
                 Log.Trace($"QuantConnect.Report.Main(): Writing content to file {destination}");
@@ -135,13 +168,19 @@ namespace QuantConnect.Report
                     {
                         Log.Trace("QuantConnect.Report.Main(): Starting conversion to PDF");
                         // Ensure wkhtmltopdf and xvfb are installed and accessible from the $PATH
-                        var pdfDestination = destination.Replace(".html", ".pdf");
+                        using var temporaryInput = CreateTemporaryHtmlInputIfNeeded(destination);
+                        if (temporaryInput != null)
+                        {
+                            using var writer = new StreamWriter(temporaryInput, leaveOpen: true);
+                            writer.Write(html);
+                        }
+
                         Process process = new();
                         process.StartInfo.FileName = "xvfb-run";
                         process.StartInfo.ArgumentList.Add("--server-args=-screen 0, 1600x1200x24+32");
                         process.StartInfo.ArgumentList.Add("wkhtmltopdf");
-                        process.StartInfo.ArgumentList.Add(destination);
-                        process.StartInfo.ArgumentList.Add(pdfDestination);
+                        process.StartInfo.ArgumentList.Add(temporaryInput?.Name ?? destination);
+                        process.StartInfo.ArgumentList.Add(GetPdfDestination(destination));
                         process.StartInfo.UseShellExecute = false;
                         process.StartInfo.RedirectStandardOutput = true;
                         process.StartInfo.RedirectStandardError = true;
@@ -183,13 +222,6 @@ namespace QuantConnect.Report
             else
             {
                 Console.Write(html);
-            }
-
-            Log.Trace("QuantConnect.Report.Main(): Completed.");
-
-            if (!Console.IsInputRedirected && !Config.GetBool("close-automatically"))
-            {
-                Console.ReadKey();
             }
         }
     }
