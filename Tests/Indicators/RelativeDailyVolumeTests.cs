@@ -147,6 +147,21 @@ namespace QuantConnect.Tests.Indicators
             Assert.AreNotEqual(0m, rdv.Current.Value);
         }
 
+        [TestCase(1)]
+        [TestCase(12)]
+        public void StartsANewSessionOnTheSameDayOfALaterMonth(int months)
+        {
+            var rdv = new RelativeDailyVolume(1);
+            var time = new DateTime(2024, 1, 23, 9, 30, 0);
+            rdv.Update(new TradeBar { Symbol = Symbols.SPY, Time = time.AddDays(-1), Volume = 200 });
+            rdv.Update(new TradeBar { Symbol = Symbols.SPY, Time = time, Volume = 100 });
+            Assert.IsTrue(rdv.IsReady);
+
+            rdv.Update(new TradeBar { Symbol = Symbols.SPY, Time = time.AddMonths(months), Volume = 25 });
+
+            Assert.AreEqual(0.25m, rdv.Current.Value);
+        }
+
         [Test]
         public void UsesMostRecentHistoricalSlotForIntradayGap()
         {

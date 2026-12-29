@@ -30,7 +30,7 @@ namespace QuantConnect.Indicators
     {
         private readonly SortedDictionary<TimeSpan, SimpleMovingAverage> _relativeData;
         private readonly Dictionary<DateTime, decimal> _currentData;
-        private int _previousDay;
+        private DateTime? _previousDate;
         private int _days;
         private int _period;
 
@@ -71,7 +71,6 @@ namespace QuantConnect.Indicators
             _relativeData = new SortedDictionary<TimeSpan, SimpleMovingAverage>();
             _currentData = new Dictionary<DateTime, decimal>();
             _period = period;
-            _previousDay = -1; // No calendar day can be -1, thus default is not a calendar day
             _days = -1; // Will increment by one after first TradeBar, then will increment by one every new day
         }
 
@@ -82,7 +81,7 @@ namespace QuantConnect.Indicators
         /// <returns>A value for this indicator</returns>
         protected override decimal ComputeNextValue(TradeBar input)
         {
-            if (input.Time.Day != _previousDay)
+            if (input.Time.Date != _previousDate)
             {
                 var cumulativeVolume = 0.0m;
                 foreach (var pair in _currentData)
@@ -97,7 +96,7 @@ namespace QuantConnect.Indicators
                     daysAverage.Update(pair.Key, cumulativeVolume);
                 }
                 _currentData.Clear();
-                _previousDay = input.Time.Day;
+                _previousDate = input.Time.Date;
                 _days += 1; // _days is starting from -1, to reach IsReady => _days == _period; also means _period+1 days
             }
 
@@ -151,7 +150,7 @@ namespace QuantConnect.Indicators
         {
             _relativeData.Clear();
             _currentData.Clear();
-            _previousDay = -1;
+            _previousDate = null;
             _days = -1;
             base.Reset();
         }
