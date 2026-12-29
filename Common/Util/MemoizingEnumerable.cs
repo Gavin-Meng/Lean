@@ -47,7 +47,7 @@ namespace QuantConnect.Util
                 {
                     throw new InvalidOperationException("Count is not supported when memoization is disabled");
                 }
-                if (_buffer == null)
+                if (_enumerator != null)
                 {
                     foreach (var _ in this) {}
                 }

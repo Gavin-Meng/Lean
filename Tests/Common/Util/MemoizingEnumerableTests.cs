@@ -62,6 +62,29 @@ namespace QuantConnect.Tests.Common.Util
         }
 
         [Test]
+        public void CountCompletesEnumerationAfterCheckingEmpty()
+        {
+            var memoized = new MemoizingEnumerable<int>(Enumerable.Range(1, 5));
+
+            Assert.IsFalse(memoized.Empty);
+            Assert.AreEqual(5, memoized.Count);
+            CollectionAssert.AreEqual(Enumerable.Range(1, 5), memoized);
+        }
+
+        [Test]
+        public void CountAfterPartialEnumerationReadsEachItemOnce()
+        {
+            var enumerated = 0;
+            var memoized = new MemoizingEnumerable<int>(Enumerable.Range(1, 5).Select(_ => ++enumerated));
+
+            CollectionAssert.AreEqual(new[] { 1, 2 }, memoized.Take(2));
+            Assert.AreEqual(5, memoized.Count);
+            Assert.AreEqual(5, memoized.Count);
+            CollectionAssert.AreEqual(Enumerable.Range(1, 5), memoized);
+            Assert.AreEqual(5, enumerated);
+        }
+
+        [Test]
         public void EmptyIsFalseForNonEmptyEnumerable()
         {
             var list = new List<int> {1, 2, 3, 4, 5};
