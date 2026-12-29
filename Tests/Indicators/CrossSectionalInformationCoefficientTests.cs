@@ -260,6 +260,34 @@ namespace QuantConnect.Tests.Indicators
         }
 
         [Test]
+        public void UsesFirstAddedSymbolTimeZoneWhenConstructedEmpty()
+        {
+            var indicator = new CrossSectionalInformationCoefficient(Array.Empty<Symbol>(), _ => new RateOfChange(1));
+            var symbols = new[] { Symbols.AAPL, Symbols.IBM, Symbols.BTCUSD };
+            foreach (var symbol in symbols)
+            {
+                indicator.Add(symbol);
+            }
+
+            var published = new List<DateTime>();
+            indicator.Updated += (_, point) => published.Add(point.EndTime);
+            var start = new DateTime(2024, 1, 8, 10, 0, 0);
+            for (var i = 0; i < 4; i++)
+            {
+                var end = start.AddHours(i);
+                // Alternate which exchange supplies the final bar of the hour.
+                foreach (var symbol in i % 2 == 0 ? symbols.Reverse() : symbols)
+                {
+                    var localEnd = symbol == Symbols.BTCUSD ? end.ConvertToUtc(TimeZones.NewYork) : end;
+                    var price = 100m + i * (Array.IndexOf(symbols, symbol) + 1);
+                    indicator.Update(new TradeBar(localEnd.AddHours(-1), symbol, price, price, price, price, 100, TimeSpan.FromHours(1)));
+                }
+            }
+
+            CollectionAssert.AreEqual(new[] { start.AddHours(2), start.AddHours(3) }, published);
+        }
+
+        [Test]
         public void AddsAssets()
         {
             var indicator = new CrossSectionalInformationCoefficient(new[] { Symbols.IBM, Symbols.GOOG }, _ => new RateOfChange(1));

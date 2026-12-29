@@ -47,9 +47,9 @@ namespace QuantConnect.Indicators
 
         /// <summary>
         /// The time zone of this indicator's values, so that the values of assets of different exchange time zones share
-        /// one clock: the exchange time zone of the first symbol given at construction
+        /// one clock: the exchange time zone of the first symbol provided
         /// </summary>
-        protected DateTimeZone TimeZone { get; }
+        protected DateTimeZone TimeZone { get; private protected set; }
 
         /// <summary>
         /// Gets a flag indicating when this indicator is ready and fully initialized
